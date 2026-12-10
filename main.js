@@ -1,7 +1,8 @@
 // AeroDraw — non-activating screen overlay
 const { app, BrowserWindow, globalShortcut, ipcMain, screen, desktopCapturer } = require('electron');
 const path = require('path');
-let win, drawMode = true, regions = [], held = false, keyboard = false;
+let selectedDisplayId;
+let win, drawMode = false, regions = [], held = false, keyboard = false;
 let ignoring = null, timer, capturing = false;
 const alive = () => win && !win.isDestroyed();
 const trusted = e => alive() && e.sender === win.webContents;
@@ -35,8 +36,9 @@ function changeMode(value, notify=true) {
   tick();
   if (notify) win.webContents.send('draw-mode-changed', drawMode);
 }
+function currentDisplay(){return screen.getAllDisplays().find(d=>d.id===selectedDisplayId)||screen.getPrimaryDisplay();}
 function fitDisplay() {
-  if (alive()) { win.setBounds(screen.getPrimaryDisplay().bounds); win.setAlwaysOnTop(true, 'screen-saver'); }
+  if (alive()) { win.setBounds(currentDisplay().bounds); win.setAlwaysOnTop(true, 'screen-saver'); }
 }
 app.whenReady().then(() => {
   win = new BrowserWindow({
@@ -67,6 +69,17 @@ app.whenReady().then(() => {
   });
   ipcMain.on('overlay-hold',(e,v)=>{if(trusted(e)){held=!!v;tick();}});
   ipcMain.handle('overlay-keyboard',(e,v)=>trusted(e)?setKeyboard(v):false);
+  ipcMain.handle('list-displays',e=>trusted(e)?screen.getAllDisplays().map(d=>({id:d.id,name:d.label||'Монитор '+d.id,width:d.bounds.width,height:d.bounds.height,active:d.id===currentDisplay().id})):[]);
+  ipcMain.handle('select-display',(e,id)=>{
+    if(!trusted(e)||capturing||!screen.getAllDisplays().some(d=>d.id===id))return false;
+    selectedDisplayId=id;fitDisplay();return true;
+  });
+  ipcMain.handle('screen-source',async e=>{
+    if(!trusted(e))return null;
+    const d=currentDisplay(),ss=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:0,height:0},fetchWindowIcons:false});
+    const s=ss.find(s=>s.display_id===String(d.id))||(ss.length===1?ss[0]:null);
+    return s?s.id:null;
+  });
   ipcMain.handle('capture-screen',async e=>{
     if(!trusted(e)||capturing)return null;
     capturing=true;
@@ -74,7 +87,7 @@ app.whenReady().then(() => {
     try{
       if(visible)win.hide();
       await new Promise(resolve=>setTimeout(resolve,120));
-      const d=screen.getPrimaryDisplay();
+      const d=currentDisplay();
       const ss=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(d.bounds.width*d.scaleFactor),height:Math.round(d.bounds.height*d.scaleFactor)},fetchWindowIcons:false});
       const s=ss.find(s=>s.display_id===String(d.id))||(ss.length===1?ss[0]:null);
       return s&&!s.thumbnail.isEmpty()?s.thumbnail.toDataURL():null;
