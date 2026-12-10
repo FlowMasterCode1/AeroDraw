@@ -1,78 +1,87 @@
-// AeroDraw — Electron Main Process
-// Прозрачное окно поверх всего экрана с поддержкой режима рисования и кликов сквозь окно
-
-const { app, BrowserWindow, globalShortcut, ipcMain, screen } = require('electron');
+// AeroDraw — non-activating screen overlay
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, desktopCapturer } = require('electron');
 const path = require('path');
-
-let win = null;
-let drawMode = true;
-
+let win, drawMode = true, regions = [], held = false, keyboard = false;
+let ignoring = null, timer, capturing = false;
+const alive = () => win && !win.isDestroyed();
+const trusted = e => alive() && e.sender === win.webContents;
+function setIgnoring(value) {
+  if (!alive() || ignoring === value) return;
+  ignoring = value;
+  if (value && process.platform !== 'linux') win.setIgnoreMouseEvents(true, { forward: true });
+  else win.setIgnoreMouseEvents(value);
+}
+function tick() {
+  if (!alive() || capturing) return;
+  if (drawMode || held || keyboard) return setIgnoring(false);
+  const p = screen.getCursorScreenPoint(), b = win.getBounds();
+  const x = p.x - b.x, y = p.y - b.y;
+  setIgnoring(!regions.some(r => x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h));
+}
+function setKeyboard(value) {
+  if (!alive()) return false;
+  keyboard = !!value;
+  win.setFocusable(keyboard);
+  if (keyboard) { setIgnoring(false); win.focus(); }
+  else if (win.isFocused()) win.blur();
+  tick();
+  return keyboard;
+}
+function changeMode(value, notify=true) {
+  if (!alive()) return;
+  drawMode = !!value;
+  held = false;
+  if (!drawMode) setKeyboard(false);
+  tick();
+  if (notify) win.webContents.send('draw-mode-changed', drawMode);
+}
+function fitDisplay() {
+  if (alive()) { win.setBounds(screen.getPrimaryDisplay().bounds); win.setAlwaysOnTop(true, 'screen-saver'); }
+}
 app.whenReady().then(() => {
-  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
-
   win = new BrowserWindow({
-    width,
-    height,
-    x: 0,
-    y: 0,
-    transparent: true,        // Прозрачный фон
-    frame: false,             // Без рамки окна
-    alwaysOnTop: true,        // Всегда поверх всех окон
-    hasShadow: false,         // Без тени
-    resizable: false,         // Нельзя изменить размер
-    skipTaskbar: false,       // Показывать в панели задач
-    fullscreenable: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false
-    },
-    backgroundColor: '#00000000'
+    ...screen.getPrimaryDisplay().bounds, show:false, transparent:true, frame:false,
+    alwaysOnTop:true, focusable:false, hasShadow:false, resizable:false,
+    skipTaskbar:false, fullscreenable:false, backgroundColor:'#00000000',
+    webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}
   });
-
-  win.loadFile('index.html');
   win.setMenu(null);
-  win.setIgnoreMouseEvents(false); // По умолчанию — режим рисования
-  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setAlwaysOnTop(true,'screen-saver');
   win.setVisibleOnAllWorkspaces(true);
-
-  win.on('blur', () => {
-    win.setAlwaysOnTop(true, 'screen-saver');
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  win.webContents.on('will-navigate',e=>e.preventDefault());
+  win.on('ready-to-show',()=>{if(alive()){win.showInactive();tick();}});
+  win.on('blur',()=>{if(alive())win.setAlwaysOnTop(true,'screen-saver');});
+  win.loadFile('index.html');
+  timer=setInterval(tick,16);
+  for(const name of ['display-metrics-changed','display-added','display-removed']) screen.on(name,fitDisplay);
+  globalShortcut.register('CommandOrControl+Shift+D',()=>changeMode(!drawMode));
+  globalShortcut.register('CommandOrControl+Shift+Q',()=>app.quit());
+  globalShortcut.register('CommandOrControl+Shift+K',()=>{const value=setKeyboard(!keyboard);if(alive())win.webContents.send('keyboard-mode-changed',value);});
+  ipcMain.on('set-draw-mode',(e,v)=>{if(trusted(e))changeMode(v,false);});
+  ipcMain.on('set-click-through',(e,v)=>{if(trusted(e))changeMode(!v,false);});
+  ipcMain.on('overlay-regions',(e,rs)=>{
+    if(!trusted(e)||!Array.isArray(rs))return;
+    regions=rs.slice(0,30).filter(r=>r&&['x','y','w','h'].every(k=>Number.isFinite(r[k]))&&r.w>0&&r.h>0);
+    tick();
   });
-
-  // Ctrl+Shift+D — переключить режим рисования / клики сквозь окно
-  globalShortcut.register('CommandOrControl+Shift+D', () => {
-    drawMode = !drawMode;
-    win.setIgnoreMouseEvents(!drawMode, { forward: true });
-    win.webContents.send('draw-mode-changed', drawMode);
-    win.show();
-    win.focus();
-    win.moveTop();
+  ipcMain.on('overlay-hold',(e,v)=>{if(trusted(e)){held=!!v;tick();}});
+  ipcMain.handle('overlay-keyboard',(e,v)=>trusted(e)?setKeyboard(v):false);
+  ipcMain.handle('capture-screen',async e=>{
+    if(!trusted(e)||capturing)return null;
+    capturing=true;
+    const visible=win.isVisible();
+    try{
+      if(visible)win.hide();
+      await new Promise(resolve=>setTimeout(resolve,120));
+      const d=screen.getPrimaryDisplay();
+      const ss=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(d.bounds.width*d.scaleFactor),height:Math.round(d.bounds.height*d.scaleFactor)},fetchWindowIcons:false});
+      const s=ss.find(s=>s.display_id===String(d.id))||(ss.length===1?ss[0]:null);
+      return s&&!s.thumbnail.isEmpty()?s.thumbnail.toDataURL():null;
+    }catch(err){console.warn('Capture failed',err);return null;}
+    finally{capturing=false;if(alive()&&visible){win.showInactive();tick();}}
   });
-
-  // Ctrl+Shift+Q — выход из приложения
-  globalShortcut.register('CommandOrControl+Shift+Q', () => {
-    app.quit();
-  });
-
-  // IPC: установить режим рисования из рендерера
-  ipcMain.on('set-draw-mode', (e, enabled) => {
-    drawMode = enabled;
-    win.setIgnoreMouseEvents(!enabled, { forward: true });
-  });
-
-  // IPC: установить режим сквозных кликов из рендерера
-  ipcMain.on('set-click-through', (e, enabled) => {
-    win.setIgnoreMouseEvents(enabled, { forward: true });
-  });
-
-  win.on('closed', () => {
-    win = null;
-  });
+  win.on('closed',()=>{clearInterval(timer);win=null;});
 });
-
-// Снять все глобальные хоткеи при выходе
-app.on('will-quit', () => globalShortcut.unregisterAll());
-
-// Закрыть приложение при закрытии всех окон
-app.on('window-all-closed', () => app.quit());
+app.on('will-quit',()=>{clearInterval(timer);globalShortcut.unregisterAll();});
+app.on('window-all-closed',()=>app.quit());

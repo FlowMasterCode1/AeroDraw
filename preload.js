@@ -1,16 +1,11 @@
-// AeroDraw — Preload Script
-// Предоставляет безопасный мост между основным процессом Electron и рендерером
-
 const { contextBridge, ipcRenderer } = require('electron');
-
-contextBridge.exposeInMainWorld('aerodraw', {
-  // Установить режим рисования (true = рисование, false = клики сквозь окно)
-  setDrawMode: (enabled) => ipcRenderer.send('set-draw-mode', enabled),
-
-  // Установить режим сквозных кликов напрямую
-  setClickThrough: (enabled) => ipcRenderer.send('set-click-through', enabled),
-
-  // Подписаться на изменение режима рисования (например, через глобальный хоткей)
-  onDrawModeChanged: (callback) =>
-    ipcRenderer.on('draw-mode-changed', (e, val) => callback(val))
+contextBridge.exposeInMainWorld('aerodraw',{
+  setDrawMode:v=>ipcRenderer.send('set-draw-mode',!!v),
+  setClickThrough:v=>ipcRenderer.send('set-click-through',!!v),
+  setRegions:r=>ipcRenderer.send('overlay-regions',r),
+  setHold:v=>ipcRenderer.send('overlay-hold',!!v),
+  setKeyboard:v=>ipcRenderer.invoke('overlay-keyboard',!!v),
+  captureScreen:()=>ipcRenderer.invoke('capture-screen'),
+  onDrawModeChanged:cb=>ipcRenderer.on('draw-mode-changed',(_,v)=>cb(v)),
+  onKeyboardModeChanged:cb=>ipcRenderer.on('keyboard-mode-changed',(_,v)=>cb(v))
 });

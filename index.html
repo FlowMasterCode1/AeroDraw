@@ -1514,7 +1514,7 @@ function showTextInput(x, y) {
   textInput.style.color = state.color;
   textInput.style.fontSize = Math.max(state.thickness * 3, 14) + 'px';
   textInput.value = '';
-  textInput.focus();
+  acquireTextFocus().then(() => { if(textInput.style.display === 'block') textInput.focus(); });
 }
 
 textInput.addEventListener('keydown', (e) => {
@@ -1533,17 +1533,20 @@ textInput.addEventListener('keydown', (e) => {
     }
     textInput.style.display = 'none';
     textInput.value = '';
+    releaseTextFocus();
   }
   if (e.key === 'Escape') {
     textInput.style.display = 'none';
     textInput.value = '';
+    releaseTextFocus();
   }
 });
 
 // Клик вне инпута — отменить
 document.addEventListener('pointerdown', (e) => {
-  if (e.target !== textInput && textInput.style.display !== 'none') {
+  if (e.target !== textInput && textInput.style.display === 'block') {
     textInput.style.display = 'none';
+    releaseTextFocus();
   }
 }, true);
 
@@ -1747,6 +1750,7 @@ function selectTool(name) {
   if (btn) btn.classList.add('active');
 
   state.tool = name;
+  if (name !== 'cursor') lastDrawTool = name;
 
   // Управление курсором
   if (name === 'eraser') {
@@ -1763,11 +1767,15 @@ function selectTool(name) {
 
   // Electron: переключение режима кликов сквозь окно
   if (name === 'cursor') {
+    if (textInput.style.display === 'block') { textInput.style.display='none'; releaseTextFocus(); }
+    state.polylineActive=false; state.polylinePoints=[]; tempCtx.clearRect(0,0,tempCanvas.width,tempCanvas.height);
+    keyboardMode=false;
     state.drawMode = false;
     window.aerodraw?.setDrawMode(false);
     document.getElementById('mode-indicator').classList.add('visible');
   } else {
     state.drawMode = true;
+    if (!state.canvasVisible) document.getElementById('btn-eye').click();
     window.aerodraw?.setDrawMode(true);
     document.getElementById('mode-indicator').classList.remove('visible');
   }
@@ -2296,7 +2304,7 @@ updateStatus();
 
 document.addEventListener('keydown', (e) => {
   // Не перехватываем если фокус в инпуте
-  if (e.target === textInput) return;
+  if (e.target === textInput || e.target.matches('input,textarea,select')) return;
 
   const key = e.key.toLowerCase();
 
@@ -2388,19 +2396,36 @@ if (window.aerodraw) {
   window.aerodraw.onDrawModeChanged((enabled) => {
     state.drawMode = enabled;
     if (!enabled) {
-      // Переключились в режим курсора
-      document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
-      document.getElementById('btn-cursor').classList.add('active');
-      state.tool = 'cursor';
-      document.getElementById('mode-indicator').classList.add('visible');
+      selectTool('cursor');
     } else {
       // Вернулись в режим рисования — выбираем карандаш
-      selectTool('pencil');
+      selectTool(lastDrawTool);
     }
+    if (!enabled) keyboardMode=false;
     updateStatus();
   });
 }
 
+// Native overlay hit testing and deliberate keyboard focus.
+let lastDrawTool='pencil', keyboardMode=false, temporaryTextFocus=false;
+async function acquireTextFocus(){
+  if(!keyboardMode){temporaryTextFocus=true;await window.aerodraw?.setKeyboard(true);if(!temporaryTextFocus)await window.aerodraw?.setKeyboard(false);}
+}
+function releaseTextFocus(){if(temporaryTextFocus){temporaryTextFocus=false;window.aerodraw?.setKeyboard(false);}}
+window.aerodraw?.onKeyboardModeChanged(v=>{keyboardMode=v;temporaryTextFocus=false;});
+customColorInput.addEventListener('pointerdown',()=>{if(!keyboardMode){temporaryTextFocus=true;window.aerodraw?.setKeyboard(true);}});
+customColorInput.addEventListener('blur',releaseTextFocus);
+let previousRects='';
+function publishRegions(){
+  const rs=[toolbar,...document.querySelectorAll('.submenu.visible'),document.getElementById('hotkeys-panel'),textInput].filter(el=>el.getClientRects().length&&getComputedStyle(el).display!=='none').map(el=>{const r=el.getBoundingClientRect();return{x:r.left,y:r.top,w:r.width,h:r.height};});
+  const signature=JSON.stringify(rs);
+  if(signature!==previousRects){previousRects=signature;window.aerodraw?.setRegions(rs);}
+}
+document.addEventListener('pointerdown',e=>{if(e.target.closest('#toolbar,.submenu,#hotkeys-panel,#text-input-overlay'))window.aerodraw?.setHold(true);},true);
+for(const event of ['pointerup','pointercancel','lostpointercapture'])document.addEventListener(event,()=>window.aerodraw?.setHold(false),true);
+window.addEventListener('blur',()=>window.aerodraw?.setHold(false));
+setInterval(publishRegions,32);
+publishRegions();
 // Инициализация при загрузке
 selectTool('pencil');
 setColor('#FFFFFF');
