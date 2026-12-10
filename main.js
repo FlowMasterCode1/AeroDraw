@@ -14,7 +14,7 @@ function setIgnoring(value) {
 }
 function tick() {
   if (!alive() || capturing) return;
-  if (drawMode || held || keyboard) return setIgnoring(false);
+  if (drawMode || held) return setIgnoring(false);
   const p = screen.getCursorScreenPoint(), b = win.getBounds();
   const x = p.x - b.x, y = p.y - b.y;
   setIgnoring(!regions.some(r => x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h));

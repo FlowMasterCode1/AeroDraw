@@ -1165,6 +1165,7 @@ const state = {
 
 const history = [];
 let historyIndex = -1;
+let historyTruncated = false;
 const MAX_HISTORY = 50;
 
 function saveHistory() {
@@ -1173,7 +1174,7 @@ function saveHistory() {
     history.splice(historyIndex + 1);
   }
   const limit=Math.max(2,Math.min(MAX_HISTORY,Math.floor(32*1024*1024/(canvas.width*canvas.height*4))));
-  while(history.length>=limit)history.shift();
+  while(history.length>=limit){history.shift();historyTruncated=true;}
   history.push(ctx.getImageData(0, 0, canvas.width, canvas.height));
   historyIndex = history.length - 1;
   updateStatus();
@@ -1185,7 +1186,7 @@ function undo() {
     ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.putImageData(history[historyIndex], 0, 0);
     updateStatus();
-  } else if (historyIndex === 0) {
+  } else if (historyIndex === 0 && !historyTruncated) {
     historyIndex = -1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     updateStatus();
@@ -1735,10 +1736,12 @@ function toggleLaserMode() {
   state.laserMode = !state.laserMode;
   document.getElementById('btn-laser').classList.toggle('active', state.laserMode);
   if (state.laserMode) {
+    selectTool('cursor');
     laserEl.style.display = 'block';
     updateLaserStyle();
   } else {
     laserEl.style.display = 'none';
+    laserPoints.length=0;
   }
 }
 
@@ -1843,11 +1846,15 @@ function selectTool(name) {
 
   const btn = document.getElementById('btn-' + name);
   if (btn) btn.classList.add('active');
+  else document.getElementById('btn-more').classList.add('active');
 
-  if(state.tool!==name)clearSelection();
+  if(state.tool!==name){
+    if(state.isDrawing){const r=canvas.getBoundingClientRect();const last=lastPointer||{x:state.startX+r.left,y:state.startY+r.top};onPointerUp({clientX:last.x,clientY:last.y,shiftKey:false,type:'pointerup'});}
+    clearSelection();
+  }
   state.tool = name;
   if (name !== 'cursor') lastDrawTool = name;
-  if (state.laserMode && name !== 'cursor') {state.laserMode=false;laserEl.style.display='none';}
+  if (state.laserMode && name !== 'cursor') {state.laserMode=false;laserEl.style.display='none';laserPoints.length=0;}
   document.getElementById('btn-laser').classList.toggle('active',state.laserMode);
   document.getElementById('btn-fading').classList.toggle('active',state.fadingInk);
   document.getElementById('btn-board').classList.toggle('active',state.boardMode!==0);
@@ -2668,16 +2675,16 @@ function makeBitmap(){const c=document.createElement('canvas');c.width=canvas.wi
 let nextLayerId=1;
 function makeLayer(name){
  const bitmap=makeBitmap();Object.assign(bitmap.style,{position:'fixed',inset:'0',width:'100%',height:'100%',pointerEvents:'none',zIndex:'0'});
- return {name:name||'Слой '+nextLayerId++,visible:true,bitmap,history:[],index:-1};
+ return {name:name||'Слой '+nextLayerId++,visible:true,bitmap,history:[],index:-1,truncated:false};
 }
 let layers=[makeLayer('Слой 1')],activeLayer=layers[0];nextLayerId=2;canvas.style.zIndex='0';
 function storeLayer(){
  const b=activeLayer.bitmap;if(b.width!==canvas.width||b.height!==canvas.height){b.width=canvas.width;b.height=canvas.height;}
- const c=b.getContext('2d');c.clearRect(0,0,b.width,b.height);c.drawImage(canvas,0,0);activeLayer.history=history.slice();activeLayer.index=historyIndex;
+ const c=b.getContext('2d');c.clearRect(0,0,b.width,b.height);c.drawImage(canvas,0,0);activeLayer.history=history.slice();activeLayer.index=historyIndex;activeLayer.truncated=historyTruncated;
 }
 function restoreLayer(l){
  activeLayer=l;ctx.save();ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(l.bitmap,0,0);ctx.restore();
- history.splice(0,history.length,...l.history);historyIndex=l.index;clearSelection();renderLayers();updateStatus();
+ history.splice(0,history.length,...l.history);historyIndex=l.index;historyTruncated=l.truncated;clearSelection();renderLayers();updateStatus();
 }
 function renderLayers(){
  for(const l of layers){
@@ -2732,7 +2739,8 @@ const selectionBox=byId('selection-box');
 function clearSelection(){selection=null;selectionDrag=null;selectionBox.style.display='none';tempCtx.clearRect(0,0,tempCanvas.width,tempCanvas.height);}
 function area(a,b){
  const x=Math.max(0,Math.min(canvas.width,Math.round(Math.min(a.x,b.x)))),y=Math.max(0,Math.min(canvas.height,Math.round(Math.min(a.y,b.y))));
- return{x,y,w:Math.max(0,Math.min(canvas.width-x,Math.round(Math.abs(b.x-a.x)))),h:Math.max(0,Math.min(canvas.height-y,Math.round(Math.abs(b.y-a.y))))};
+ const right=Math.max(x,Math.min(canvas.width,Math.round(Math.max(a.x,b.x)))),bottom=Math.max(y,Math.min(canvas.height,Math.round(Math.max(a.y,b.y))));
+ return{x,y,w:right-x,h:bottom-y};
 }
 function showSelection(r){Object.assign(selectionBox.style,{display:'block',left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});}
 function selectionDown(e){
